@@ -940,7 +940,9 @@
 
   function playVideo(videoId, title, startSeconds) {
     if (!videoId) return;
+    state.currentVideoId = videoId;
     state.playerReturnView = getVisibleView();
+    hideSaveNote();
     showView('player');
     els.playerTitle.textContent = title || '';
     els.finishedCard.hidden = true;
@@ -1021,6 +1023,65 @@
     if (target !== 'channel' && target !== 'playlist') target = 'search';
     showView(target);
   });
+
+  /* ---------- Save to the Quiet Playlists app ----------
+     Opens quietplaylist://add?v=…&title=…&channel=…&t=… . The companion
+     Android app (Quiet Playlists) handles that link, saves the video and asks
+     which playlist to file it in. Nothing is sent anywhere by this page. */
+
+  var saveNoteTimer = null;
+
+  function hideSaveNote() {
+    var note = document.getElementById('save-note');
+    if (note) note.hidden = true;
+    if (saveNoteTimer) { clearTimeout(saveNoteTimer); saveNoteTimer = null; }
+  }
+
+  function showSaveNote(text) {
+    var note = document.getElementById('save-note');
+    if (!note) return;
+    note.textContent = text;
+    note.hidden = false;
+  }
+
+  function saveToPlaylists() {
+    var id = state.currentVideoId;
+    if (!id) return;
+    var title = (els.playerTitle.textContent || '').trim();
+    var channel = '';
+    var seconds = 0;
+    try {
+      var data = state.player && state.player.getVideoData && state.player.getVideoData();
+      if (data) {
+        if (data.title) title = data.title;
+        if (data.author) channel = data.author;
+      }
+      if (state.player && state.player.getCurrentTime) {
+        seconds = Math.floor(state.player.getCurrentTime() || 0);
+      }
+    } catch (e) {}
+    var params = new URLSearchParams();
+    params.set('v', id);
+    if (title) params.set('title', title);
+    if (channel) params.set('channel', channel);
+    // Only remember a place in the video if you are well into it.
+    if (seconds >= 10) params.set('t', String(seconds));
+
+    hideSaveNote();
+    var left = false;
+    function onHide() { if (document.hidden) left = true; }
+    document.addEventListener('visibilitychange', onHide);
+    window.location.href = 'quietplaylist://add?' + params.toString();
+    saveNoteTimer = setTimeout(function () {
+      document.removeEventListener('visibilitychange', onHide);
+      if (!left) {
+        showSaveNote('Nothing opened. Quiet Playlists needs to be installed on this device.');
+      }
+    }, 1800);
+  }
+
+  var saveBtn = document.getElementById('player-save-btn');
+  if (saveBtn) saveBtn.addEventListener('click', saveToPlaylists);
 
   /* ---------- Deep links (from the Quietube Redirector browser extension) ----------
      Supports:
