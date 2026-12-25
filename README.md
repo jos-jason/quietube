@@ -6,10 +6,15 @@ A calm, distraction-free way to watch YouTube. Quietube is a small, fully client
 
 A companion Chrome/Brave extension (Manifest V3) can redirect every YouTube link you open to your Quietube instance automatically.
 
+## Android app (optional)
+
+`android/` is a small app that shows the web app in its own window and filters out YouTube ads. The web app works without it. Build with `cd android && ./gradlew assembleRelease`, or download the APK from the `android-latest` release. It keeps its own storage, so enter your API key once more.
+
 ## Repository layout
 
 ```
 web-app/            Static site (index.html, app.js, style.css, base.css, assets/)
+android/            Optional Android app with ad filtering
 browser-extension/  "Quietube Redirector" MV3 extension
 docs/               Setup guides and design notes
 ```

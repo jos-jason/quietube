@@ -1,0 +1,58 @@
+# Builds the optional QuietTube Android app and publishes it as the "android-latest"
+# pre-release. Signed with its own key when the ANDROID_KEYSTORE and ANDROID_KEY_PASSWORD
+# secrets exist, so each build installs over the last.
+name: Android build
+
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Load the signing key
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE" ]; then
+            echo "::warning::No ANDROID_KEYSTORE secret, so this APK is signed with a throwaway debug key and won't install over other builds."
+            exit 0
+          fi
+          echo "$ANDROID_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/quiet-tube-release.jks"
+          cat > android/key.properties <<EOF
+          storePassword=$ANDROID_KEY_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=quiettube
+          storeFile=$RUNNER_TEMP/quiet-tube-release.jks
+          EOF
+
+      - name: Build
+        working-directory: android
+        run: |
+          ./gradlew assembleRelease -PbuildNumber="$((100 + GITHUB_RUN_NUMBER))"
+          cp app/build/outputs/apk/release/app-release.apk ../QuietTube-android.apk
+
+      - name: Publish the android-latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest QuietTube-android.apk \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "QuietTube for Android (latest build)" \
+            --notes "Built from ${GITHUB_SHA::7}. Optional: the web app works without it. Download the APK on your phone and open it."
