@@ -18,6 +18,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -59,14 +60,15 @@ class MainActivity : Activity() {
         web.webChromeClient = chrome
 
         if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) {
-            web.loadUrl(quietTubeLink(intent) ?: HOME)
+            if (!openIncomingLink(intent)) web.loadUrl(HOME)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         leaveFullscreen()
-        quietTubeLink(intent)?.let { web.loadUrl(it) }
+        setIntent(intent)
+        openIncomingLink(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -107,9 +109,14 @@ class MainActivity : Activity() {
                 null
             }
 
-        // QuietTube stays here. Everything else (YouTube links, the Save button) opens outside.
+        // QuietTube and playable YouTube links stay here; other links open outside.
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (!request.isForMainFrame || isQuietTube(request.url)) return false
+            if (isYouTube(request.url)) {
+                val link = youtubeLink(request.url)
+                if (link != null) view.loadUrl(link) else openInBrowser(request.url)
+                return true
+            }
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, request.url).addCategory(Intent.CATEGORY_BROWSABLE))
             } catch (e: ActivityNotFoundException) {
@@ -175,8 +182,64 @@ class MainActivity : Activity() {
     private fun isQuietTube(url: Uri) =
         url.scheme == "https" && url.host == "jos-jason.github.io" && url.path.orEmpty().startsWith("/quietube")
 
-    private fun quietTubeLink(intent: Intent?): String? =
-        intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data?.takeIf(::isQuietTube)?.toString()
+    private fun isYouTube(url: Uri): Boolean =
+        url.isHierarchical && (url.scheme == "https" || url.scheme == "http") && url.userInfo == null &&
+            url.host in setOf("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be")
+
+    private fun youtubeLink(url: Uri): String? {
+        val out = Uri.parse(HOME).buildUpon()
+        val parts = url.pathSegments
+        val id = when {
+            url.host == "youtu.be" -> parts.singleOrNull()
+            url.path == "/watch" -> url.getQueryParameter("v")
+            parts.size == 2 && parts[0] in setOf("shorts", "live", "embed") -> parts[1]
+            else -> null
+        }
+        if (id != null && id.matches(Regex("[A-Za-z0-9_-]{11}"))) {
+            out.appendQueryParameter("v", id)
+            val start = listOf("t", "time_continue", "start")
+                .firstNotNullOfOrNull { url.getQueryParameter(it)?.takeIf(String::isNotBlank) }
+            if (start != null) out.appendQueryParameter("t", start)
+            return out.build().toString()
+        }
+        if (url.host != "youtu.be" && url.path == "/results") {
+            val query = url.getQueryParameter("search_query")?.takeIf(String::isNotBlank) ?: return null
+            return out.appendQueryParameter("search_query", query).build().toString()
+        }
+        return null
+    }
+
+    private fun openIncomingLink(intent: Intent?): Boolean {
+        val url = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return false
+        if (isQuietTube(url)) {
+            web.loadUrl(url.toString())
+            return true
+        }
+        if (!isYouTube(url)) return false
+        val mapped = youtubeLink(url)
+        if (mapped != null) {
+            web.loadUrl(mapped)
+            return true
+        }
+        openInBrowser(url)
+        return false
+    }
+
+    private fun openInBrowser(url: Uri) {
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val browser = probe.resolveActivity(packageManager)?.packageName
+        if (browser != null && browser != packageName && browser != "android") {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, url)
+                    .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(browser))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // The selected browser is unavailable.
+            }
+        }
+        Toast.makeText(this, "This YouTube link isn’t playable in QuietTube.", Toast.LENGTH_SHORT).show()
+    }
 
     private companion object {
         const val HOME = "https://jos-jason.github.io/quietube/"
