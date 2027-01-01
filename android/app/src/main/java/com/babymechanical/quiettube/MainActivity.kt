@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -12,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -30,6 +32,9 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private var fullscreen: View? = null
     private var fullscreenDone: WebChromeClient.CustomViewCallback? = null
+    private var resumed = false
+    // Expire the flag if a player frame disappears without a final media event.
+    private val playbackExpired = Runnable { setScreenAwake(false) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,6 +61,7 @@ class MainActivity : Activity() {
                 setOf("https://www.youtube.com", "https://www.youtube-nocookie.com"),
             )
         }
+        installPlaybackMonitor()
         web.webViewClient = client
         web.webChromeClient = chrome
 
@@ -77,16 +83,20 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        resumed = false
+        stopKeepingScreenAwake()
         super.onPause()
         web.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         web.onResume()
     }
 
     override fun onDestroy() {
+        stopKeepingScreenAwake()
         web.destroy()
         super.onDestroy()
     }
@@ -101,7 +111,46 @@ class MainActivity : Activity() {
         web.evaluateJavascript(PRESS_BACK) { pressed -> if (pressed != "true") moveTaskToBack(true) }
     }
 
+    private fun installPlaybackMonitor() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        ) return
+
+        val origins = setOf("https://www.youtube.com", "https://www.youtube-nocookie.com")
+        WebViewCompat.addWebMessageListener(web, "QuietTubePlayback", origins) { _, message, _, isMainFrame, _ ->
+            if (!resumed || isMainFrame) return@addWebMessageListener
+            when (message.data) {
+                "playing" -> {
+                    setScreenAwake(true)
+                    root.removeCallbacks(playbackExpired)
+                    root.postDelayed(playbackExpired, 8_000L)
+                }
+                "idle" -> stopKeepingScreenAwake()
+            }
+        }
+        WebViewCompat.addDocumentStartJavaScript(
+            web,
+            assets.open("keep-screen-on.js").bufferedReader().use { it.readText() },
+            origins,
+        )
+    }
+
+    private fun setScreenAwake(awake: Boolean) {
+        if (((window.attributes.flags and FLAG_KEEP_SCREEN_ON) != 0) == awake) return
+        if (awake) window.addFlags(FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun stopKeepingScreenAwake() {
+        root.removeCallbacks(playbackExpired)
+        setScreenAwake(false)
+    }
+
     private val client = object : WebViewClient() {
+        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            stopKeepingScreenAwake()
+        }
+
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
             if (AdFilter.isAd(request.url)) {
                 WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
